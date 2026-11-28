@@ -112,7 +112,7 @@ graduation_requirement = {
 # 讀取Excel
 # =========================
 
-excel_file = "114-2、115-1中央電機系課程表.xlsx"
+excel_file = "data/EE.xlsx"
 
 courses_df = pd.read_excel(
     excel_file,
