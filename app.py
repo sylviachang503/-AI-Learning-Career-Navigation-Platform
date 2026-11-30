@@ -49,16 +49,39 @@ direction_status = st.selectbox(
 #方向選擇
 direction = None
 
+direction_mapping = {
+
+    "電機系": [
+        "電子類別",
+        "固態類別",
+        "智慧系統類別",
+        "電波類別"
+    ],
+
+    "生科系": [
+        "細胞分子生物類別",
+        "環境與生態演化類別",
+        "生物醫學技術類別"
+    ],
+
+    "企管系": [
+        "財務管理類別",
+        "行銷管理類別",
+        "資訊管理類別",
+        "人力資源管理類別",
+        "科技與生產管理類別",
+        "策略管理類別"
+    ]
+
+}
+
 if direction_status == "已有方向":
 
     direction = st.selectbox(
+
         "請選擇方向",
-        [
-            "電子類別",
-            "固態類別",
-            "智慧系統類別",
-            "電波類別"
-        ]
+
+        direction_mapping[department]
     )
 
     st.write(
@@ -91,6 +114,30 @@ if analyze_button:
     st.success("分析開始！")
 
     merged_df = prepare_data(excel_file)
+
+    grade_mapping = {
+        "大一": 1,
+        "大二": 2,
+        "大三": 3,
+        "大四": 4
+    }
+
+    current_grade = grade_mapping[grade]
+
+    if current_grade == 1:
+
+        merged_df.loc[
+            merged_df["狀態"].isin(
+                ["已通過", "修課中"]
+            ),
+            "狀態"
+        ] = "未修"
+
+        merged_df["是否補修"] = False
+
+        merged_df["規劃年級"] = (
+            merged_df["最早修習年級"]
+        )
 
     requirement_df = prepare_requirement(
         excel_file
@@ -129,9 +176,19 @@ if analyze_button:
             )
         )
 
+        effective_passed = min(
+            passed,
+            required
+        )
+
+        effective_studying = min(
+            studying,
+            max(required - effective_passed, 0)
+        )
+
         total_required += required
-        total_passed += passed
-        total_studying += studying
+        total_passed += effective_passed
+        total_studying += effective_studying
         total_remaining += remaining
 
         dashboard_data.append(
@@ -145,11 +202,7 @@ if analyze_button:
             }
         )
 
-    total_completion_rate = (
-        (total_passed + total_studying)
-        / total_required
-        * 100
-    )
+    total_completion_rate = (total_passed / total_required * 100)
 
     dashboard_data.append(
         {
@@ -216,14 +269,31 @@ if analyze_button:
         }
     ]
 
-    grade_mapping = {
-        "大一": 1,
-        "大二": 2,
-        "大三": 3,
-        "大四": 4
-    }
+    if current_grade > 1:
 
-    current_grade = grade_mapping[grade]
+        merged_df.loc[
+            (
+                merged_df["狀態"] == "未修"
+            )
+            &
+            (
+                merged_df["最早修習年級"]
+                < current_grade
+            ),
+            "規劃年級"
+        ] = current_grade
+
+        merged_df.loc[
+            (
+                merged_df["狀態"] == "未修"
+            )
+            &
+            (
+                merged_df["最早修習年級"]
+                < current_grade
+            ),
+            "是否補修"
+        ] = True
 
     if direction is not None:
         #原本修課規則
@@ -232,28 +302,22 @@ if analyze_button:
             current_grade,
             direction
         )
+
+        grade_name = {
+            1: "大一",
+            2: "大二",
+            3: "大三",
+            4: "大四"
+        }
         
-        # st.dataframe(
-        #     study_plan[
-        #         [
-        #             "課程名稱",
-        #             "最早修習年級",
-        #             "學期",
-        #             "領域"
-        #         ]
-        #     ]
-        # )
-        
-        for grade in sorted(
-            study_plan["最早修習年級"].unique()
-        ):
+        for grade in sorted(study_plan["規劃年級"].unique()):
 
             st.subheader(
-                f"大{grade}"
+                grade_name[int(grade)]
             )
 
             grade_df = study_plan[
-                study_plan["最早修習年級"]
+                study_plan["規劃年級"]
                 == grade
             ]
 
@@ -273,9 +337,10 @@ if analyze_button:
 
                 for _, row in semester_df.iterrows():
 
-                    st.write(
-                        f"• {row['課程名稱']}"
-                    )
+                    if row["是否補修"]:
+                        st.write(f"• {row['課程名稱']} 【補修】")
+                    else:
+                        st.write(f"• {row['課程名稱']}")
 
             st.divider()
     else:
@@ -293,110 +358,94 @@ if analyze_button:
             hide_index=True
         )
         
-        st.subheader("大二")
-        col1, col2, col3, col4 = st.columns(4)
-        all_directions = [
-            "電子類別",
-            "固態類別",
-            "智慧系統類別",
-            "電波類別"
-        ]
+        #共同課程
 
-        with col1:
-            field_courses = merged_df[
-                (merged_df["領域"] == "電子類別")
-                &
+        grade_name = {
+            1: "大一",
+            2: "大二",
+            3: "大三",
+            4: "大四"
+        }
+
+        for target_grade in [1, 2, 3, 4]:
+            grade_courses = merged_df[
                 (merged_df["狀態"] == "未修")
                 &
-                (merged_df["最早修習年級"] == 2)
+                (merged_df["規劃年級"] == target_grade)
             ]
 
-            with st.expander(
-                f"電子類別 ({len(field_courses)}門)"):
+            for semester in ["上", "下"]:
 
-                    for _, row in field_courses.iterrows():
+                semester_courses = grade_courses[
+                    grade_courses["學期"] == semester
+                ]
 
-                        st.write(
-                            row["課程名稱"]
-                        )
+                if len(semester_courses) == 0:
+                    continue
 
-        with col2:
-            field_courses = merged_df[
-                (merged_df["領域"] == "固態類別")
-                &
-                (merged_df["狀態"] == "未修")
-                &
-                (merged_df["最早修習年級"] == 2)
-            ]
+                st.subheader(
+                    f"{grade_name[target_grade]}{semester}"
+                )
+                    
 
-            with st.expander(
-                f"固態類別 ({len(field_courses)}門)"):
+                core_courses = semester_courses[
+                    semester_courses["領域"].isin(
+                        ["共同必修", "系定必修"]
+                    )
+                ]
 
-                    for _, row in field_courses.iterrows():
+                if target_grade == 1:
 
-                        st.write(
-                            row["課程名稱"]
-                        )
+                    for _, row in core_courses.iterrows():
 
-        with col3:
-            field_courses = merged_df[
-                (merged_df["領域"] == "智慧系統類別")
-                &
-                (merged_df["狀態"] == "未修")
-                &
-                (merged_df["最早修習年級"] == 2)
-            ]
+                        if row["是否補修"]:
+                            st.write(f"• {row['課程名稱']} 【補修】")
+                        else:
+                            st.write(f"• {row['課程名稱']}")
 
-            with st.expander(
-                f"智慧系統類別 ({len(field_courses)}門)"):
+                    st.divider()
 
-                    for _, row in field_courses.iterrows():
+                    continue
+                
+                #領域課程
 
-                        st.write(
-                            row["課程名稱"]
-                        )
+                for _, row in core_courses.iterrows():
 
-        with col4:
-            field_courses = merged_df[
-                (merged_df["領域"] == "電波類別")
-                &
-                (merged_df["狀態"] == "未修")
-                &
-                (merged_df["最早修習年級"] == 2)
-            ]
+                    if row["是否補修"]:
+                        st.write(f"• {row['課程名稱']} 【補修】")
+                    else:
+                        st.write(f"• {row['課程名稱']}")
 
-            with st.expander(
-                f"電波類別 ({len(field_courses)}門)"):
+                all_directions = direction_mapping[
+                    department
+                ]
+                
+                cols = st.columns(
+                    len(all_directions)
+                )
+                for col, direction_name in zip(cols, all_directions):
 
-                    for _, row in field_courses.iterrows():
+                    with col:
 
-                        st.write(
-                            row["課程名稱"]
-                        )
+                        field_courses = semester_courses[
+                            semester_courses["領域"]
+                            == direction_name
+                        ]
 
-        # if department == "電機系":
+                        with st.expander(
+                            f"{direction_name} ({len(field_courses)}門)"
+                        ):
 
-        #     all_directions = [
-        #         "電子類別",
-        #         "固態類別",
-        #         "智慧系統類別",
-        #         "電波類別"
-        #     ]
+                            for _, row in field_courses.iterrows():
 
-        #     for field in all_directions:
+                                if row["是否補修"]:
 
-        #         field_courses = merged_df[
-        #             (merged_df["領域"] == field)
-        #             &
-        #             (merged_df["狀態"] == "未修")
-        #         ]
+                                    st.write(
+                                        f"• {row['課程名稱']} 【補修】"
+                                    )
 
-        #         with st.expander(
-        #             f"{field}（{len(field_courses)}門）"
-        #         ):
+                                else:
 
-        #             for _, row in field_courses.iterrows():
-
-        #                 st.write(
-        #                     f"• {row['課程名稱']}"
-        #                 )
+                                    st.write(
+                                        f"• {row['課程名稱']}"
+                                    )

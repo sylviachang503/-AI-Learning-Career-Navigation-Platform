@@ -14,15 +14,21 @@ def get_course_type(domain):
 
     return "系選修"
 
-def generate_study_plan(
-    df,
-    current_grade,
-    direction
-):
+def generate_study_plan(df, current_grade, direction):
 
     plan_df = df[
         df["狀態"] == "未修"
     ].copy()
+
+    plan_df.loc[
+        plan_df["最早修習年級"] < current_grade,
+        "規劃年級"
+    ] = current_grade
+
+    plan_df.loc[
+        plan_df["最早修習年級"] < current_grade,
+        "是否補修"
+    ] = True
 
     plan_df = plan_df[
         (
@@ -39,11 +45,6 @@ def generate_study_plan(
         (
             plan_df["領域"] == "系定必修"
         )
-    ]
-
-    plan_df = plan_df[
-        plan_df["最早修習年級"]
-        >= current_grade
     ]
 
     plan_df = plan_df.sort_values(
@@ -112,6 +113,11 @@ def calculate_progress(required, passed, studying):
         * 100
     )
 
+    completion_rate = min(
+        completion_rate,
+        100
+    )
+
     return remaining, completion_rate
 
 def prepare_data(excel_file):
@@ -137,5 +143,21 @@ def prepare_data(excel_file):
             get_course_type
         )
     )
+
+    merged_df["最早修習年級"] = pd.to_numeric(
+        merged_df["最早修習年級"],
+        errors="coerce"
+    )
+
+    merged_df["最早修習年級"] = (
+        merged_df["最早修習年級"]
+        .fillna(0)
+    )
+
+    merged_df["規劃年級"] = (
+        merged_df["最早修習年級"]
+    )
+
+    merged_df["是否補修"] = False
 
     return merged_df
