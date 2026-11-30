@@ -1,194 +1,133 @@
-import streamlit as st
+import os
+from pathlib import Path
+
 import pandas as pd
+import streamlit as st
+from google import genai
+from google.genai import types
 
 from main import (
-    prepare_data,
-    prepare_requirement,
+    DEPARTMENT_CONFIG,
+    GRADE_LABELS,
     calculate_credits,
     calculate_progress,
-    generate_study_plan
+    generate_study_plan,
+    match_direction_series,
+    prepare_data,
+    prepare_requirement,
 )
 
-#頁面標題
-st.title(
-    "AI Learning & Career Navigation Platform"
+# =========================
+# 頁面設定與樣式
+# =========================
+
+st.set_page_config(
+    page_title="AI Learning & Career Navigation Platform",
+    page_icon="🎓",
+    layout="wide",
+    initial_sidebar_state="collapsed",
 )
 
-st.write(
-    "中央大學智慧修課規劃與畢業分析系統"
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 3.2rem;
+        padding-bottom: 1.5rem;
+    }
+    .ai-header-badge {
+        display: inline-block;
+        padding: 0.2rem 0.65rem;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        background-color: rgba(16, 185, 129, 0.14);
+        color: #10b981;
+        margin-bottom: 0.5rem;
+    }
+    .ai-header-badge-warn {
+        display: inline-block;
+        padding: 0.2rem 0.65rem;
+        border-radius: 999px;
+        font-size: 0.8rem;
+        font-weight: 600;
+        background-color: rgba(239, 68, 68, 0.14);
+        color: #ef4444;
+        margin-bottom: 0.5rem;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
 )
 
-#使用者輸入
-department = st.selectbox(
-    "請選擇科系",
-    [
-        "電機系",
-        "企管系",
-        "生科系"
-    ]
-)
+BASE_DIR = Path(__file__).resolve().parent
+API_KEY_FILE = BASE_DIR / "API key.txt"
 
-grade = st.selectbox(
-    "請選擇目前年級",
-    [
-        "大一",
-        "大二",
-        "大三",
-        "大四"
-    ]
-)
+AVAILABLE_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
+]
 
-direction_status = st.selectbox(
-    "是否已決定未來方向",
-    [
-        "已有方向",
-        "尚未決定"
-    ]
-)
-
-#方向選擇
-direction = None
-
-direction_mapping = {
-
-    "電機系": [
-        "電子類別",
-        "固態類別",
-        "智慧系統類別",
-        "電波類別"
-    ],
-
-    "生科系": [
-        "細胞分子生物類別",
-        "環境與生態演化類別",
-        "生物醫學技術類別"
-    ],
-
-    "企管系": [
-        "財務管理類別",
-        "行銷管理類別",
-        "資訊管理類別",
-        "人力資源管理類別",
-        "科技與生產管理類別",
-        "策略管理類別"
-    ]
-
+GRADE_MAPPING = {
+    "大一": 1,
+    "大二": 2,
+    "大三": 3,
+    "大四": 4,
 }
 
-if direction_status == "已有方向":
 
-    direction = st.selectbox(
+# =========================
+# 資料與 API 輔助函式
+# =========================
 
-        "請選擇方向",
-
-        direction_mapping[department]
-    )
-
-    st.write(
-        f"目前方向：{direction}"
-    )
-
-else:
-
-    st.info(
-        "將於分析結果中顯示各領域課程供參考。"
-    )
-
-#選擇excel(科系檔案對應)
-department_files = {
-    "電機系": "data/EE.xlsx",
-    "企管系": "data/BA.xlsx",
-    "生科系": "data/LS.xlsx"
-}
-
-excel_file = department_files[department]
-
-#分析按鈕
-analyze_button = st.button(
-    "開始分析"
-)
-
-#分析結果
-if analyze_button:
-
-    st.success("分析開始！")
-
+@st.cache_data(show_spinner=False)
+def load_department_bundle(excel_file: str):
     merged_df = prepare_data(excel_file)
+    requirement_df = prepare_requirement(excel_file)
+    return merged_df, requirement_df
 
-    grade_mapping = {
-        "大一": 1,
-        "大二": 2,
-        "大三": 3,
-        "大四": 4
-    }
 
-    current_grade = grade_mapping[grade]
+def load_api_key() -> str:
+    if API_KEY_FILE.exists():
+        key = API_KEY_FILE.read_text(encoding="utf-8").strip()
+        if key:
+            return key
+    return os.environ.get("GEMINI_API_KEY", "").strip()
 
-    if current_grade == 1:
 
-        merged_df.loc[
-            merged_df["狀態"].isin(
-                ["已通過", "修課中"]
-            ),
-            "狀態"
-        ] = "未修"
-
-        merged_df["是否補修"] = False
-
-        merged_df["規劃年級"] = (
-            merged_df["最早修習年級"]
-        )
-
-    requirement_df = prepare_requirement(
-        excel_file
+@st.cache_resource(show_spinner=False)
+def get_genai_client(api_key: str):
+    return genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            retry_options=types.HttpRetryOptions(attempts=2)
+        ),
     )
 
-    requirement = requirement_df.iloc[0]
 
-    #畢業分析
+def compute_graduation_summary(merged_df: pd.DataFrame, requirement: pd.Series):
     graduation_requirement = {
-        "共同必修": requirement["共同必修\n(不含通識)"],
-        "系定必修": requirement["系定必修"],
-        "系選修": requirement["系選修"]
+        "共同必修": int(requirement["共同必修\n(不含通識)"]),
+        "系定必修": int(requirement["系定必修"]),
+        "系選修": int(requirement["系選修"]),
     }
-
-    st.header("畢業進度分析")
 
     dashboard_data = []
-
     total_required = 0
     total_passed = 0
     total_studying = 0
     total_remaining = 0
 
     for category, required in graduation_requirement.items():
-
-        passed, studying = calculate_credits(
-            merged_df,
-            category
-        )
-
-        remaining, completion_rate = (
-            calculate_progress(
-                required,
-                passed,
-                studying
-            )
-        )
-
-        effective_passed = min(
-            passed,
-            required
-        )
-
-        effective_studying = min(
-            studying,
-            max(required - effective_passed, 0)
-        )
+        passed, studying = calculate_credits(merged_df, category)
+        remaining, completion_rate = calculate_progress(required, passed, studying)
 
         total_required += required
-        total_passed += effective_passed
-        total_studying += effective_studying
+        total_passed += passed
+        total_studying += studying
         total_remaining += remaining
 
         dashboard_data.append(
@@ -198,11 +137,15 @@ if analyze_button:
                 "已通過": passed,
                 "修課中": studying,
                 "還差": remaining,
-                "完成率": f"{completion_rate:.1f}%"
+                "完成率": f"{completion_rate:.1f}%",
             }
         )
 
-    total_completion_rate = (total_passed / total_required * 100)
+    total_completion_rate = (
+        max(total_required - total_remaining, 0) / total_required * 100
+        if total_required > 0
+        else 100.0
+    )
 
     dashboard_data.append(
         {
@@ -211,241 +154,438 @@ if analyze_button:
             "已通過": total_passed,
             "修課中": total_studying,
             "還差": total_remaining,
-            "完成率": f"{total_completion_rate:.1f}%"
+            "完成率": f"{total_completion_rate:.1f}%",
         }
     )
 
-    dashboard_df = pd.DataFrame(
-        dashboard_data
-    ).reset_index(drop=True)
+    return dashboard_data, total_completion_rate, total_remaining
 
-    col1, col2 = st.columns(2)
 
-    with col1:
-        st.metric(
-            "整體完成率",
-            f"{total_completion_rate:.1f}%"
+def build_student_context(
+    department: str,
+    grade: str,
+    direction_status: str,
+    direction: str | None,
+    requirement: pd.Series,
+    dashboard_data: list[dict],
+    merged_df: pd.DataFrame,
+    current_grade: int,
+) -> str:
+    lines = [
+        "你是中央大學「AI Learning & Career Navigation Platform」的專屬智慧修課與職涯顧問。",
+        "請使用親切、清楚、有條理的繁體中文回答學生問題，並優先依據以下這位學生的真實修課與畢業條件資料提供建議：",
+        "",
+        f"【學生基本資訊】",
+        f"- 科系：{department}（{requirement.get('系所', department)}）",
+        f"- 目前年級：{grade}",
+        f"- 未來方向狀態：{direction_status}" + (f"（目前選擇：{direction}）" if direction else ""),
+        "",
+        "【系統追蹤的畢業學分進度（共同必修 + 系定必修 + 系選修，已將「已通過」與「修課中」計入進度）】",
+    ]
+    for row in dashboard_data:
+        lines.append(
+            f"- {row['類別']}：要求 {row['畢業要求']} 學分｜已通過 {row['已通過']}｜修課中 {row['修課中']}｜還差 {row['還差']}｜完成率 {row['完成率']}"
         )
-
-    with col2:
-        st.metric(
-            "距離畢業還差",
-            f"{total_remaining} 學分"
-        )
-
-    st.subheader(
-        "畢業進度總覽"
+    lines.append(
+        "（提醒：回答「距離畢業還差幾學分」時，請明確對齊上方總計的「還差」學分數，並補充說明系所畢業總學分另包含通識與自由選修。）"
     )
 
-    st.dataframe(
-        dashboard_df,
-        use_container_width=True,
-        hide_index=True
-    )
+    extra_notes = []
+    for col in ["畢業總學分", "通識學分", "體育(必修不計分)", "英語畢業門檻", "其他規定"]:
+        if col in requirement.index and pd.notna(requirement[col]):
+            extra_notes.append(f"{col}：{requirement[col]}")
+    if extra_notes:
+        lines.append("")
+        lines.append("【其他畢業門檻】")
+        lines.extend([f"- {note}" for note in extra_notes])
 
-    #修課規劃
-    st.header("修課規劃")
+    studying_courses = merged_df[merged_df["狀態"] == "修課中"]["課程名稱"].tolist()
+    if studying_courses:
+        lines.append("")
+        lines.append(f"【目前修課中課程】{', '.join(studying_courses[:15])}")
 
-    intro_data = [
+    if direction:
+        plan_df = generate_study_plan(merged_df, current_grade, direction, department=department)
+        if not plan_df.empty:
+            lines.append("")
+            lines.append(f"【建議後續修課清單（{direction}，前 25 門）】")
+            for _, r in plan_df.head(25).iterrows():
+                g_label = GRADE_LABELS.get(r["_年級排序"], str(r["最早修習年級"]))
+                lines.append(
+                    f"- {g_label}{r['學期']}｜{r['課程名稱']}（{int(r['學分'])}學分，{r['課程類別']}）"
+                )
+    else:
+        dept_directions = DEPARTMENT_CONFIG[department]["directions"]
+        lines.append("")
+        lines.append(f"【本系可選專業方向】{', '.join(dept_directions)}")
+        uncompleted_req = merged_df[
+            (merged_df["狀態"] == "未修")
+            & (merged_df["課程類別"].isin(["共同必修", "系定必修"]))
+            & (merged_df["年級排序"] >= current_grade)
+        ]
+        if not uncompleted_req.empty:
+            lines.append("【尚未修習的必修課程（前 15 門）】")
+            for _, r in uncompleted_req.head(15).iterrows():
+                g_label = GRADE_LABELS.get(r["年級排序"], str(r["最早修習年級"]))
+                lines.append(f"- {g_label}{r['學期']}｜{r['課程名稱']}（{int(r['學分'])}學分）")
+
+    lines.append("")
+    lines.append("回答時請保持精簡實用，若推薦課程請標註年級、學期與學分。")
+    return "\n".join(lines)
+
+
+def ask_gemini(
+    api_key: str,
+    preferred_model: str,
+    system_instruction: str,
+    chat_history: list[dict],
+) -> tuple[str, str]:
+    """呼叫 Gemini API，若預設模型遇到 503/429 自動切換備援模型。"""
+    client = get_genai_client(api_key)
+
+    contents = []
+    for msg in chat_history[-12:]:
+        role = "user" if msg["role"] == "user" else "model"
+        contents.append(
+            types.Content(
+                role=role,
+                parts=[types.Part.from_text(text=msg["content"])],
+            )
+        )
+
+    candidate_models = [preferred_model] + [
+        m for m in AVAILABLE_MODELS if m != preferred_model
+    ]
+
+    last_error = None
+    for model_name in candidate_models:
+        try:
+            response = client.models.generate_content(
+                model=model_name,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    temperature=0.6,
+                ),
+            )
+            reply_text = (response.text or "").strip()
+            if reply_text:
+                return reply_text, model_name
+        except Exception as exc:
+            last_error = exc
+            err_msg = str(exc)
+            if "503" in err_msg or "429" in err_msg or "UNAVAILABLE" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+                continue
+            raise
+
+    raise RuntimeError(f"所有備援模型目前皆忙碌中，請稍後再試。（最後錯誤：{last_error}）")
+
+
+# =========================
+# Session State 初始化
+# =========================
+
+if "show_analysis" not in st.session_state:
+    st.session_state["show_analysis"] = True
+
+if "chat_messages" not in st.session_state:
+    st.session_state["chat_messages"] = [
         {
-            "類別": "電子類別",
-            "核心特色": "電路設計、IC設計",
-            "未來方向": "IC設計工程師"
-        },
-        {
-            "類別": "固態類別",
-            "核心特色": "材料、半導體",
-            "未來方向": "製程工程師"
-        },
-        {
-            "類別": "智慧系統類別",
-            "核心特色": "AI、控制",
-            "未來方向": "AI工程師"
-        },
-        {
-            "類別": "電波類別",
-            "核心特色": "通訊、天線",
-            "未來方向": "RF工程師"
+            "role": "assistant",
+            "content": (
+                "你好！我是中央大學 **AI 智慧修課顧問** 🎓\n\n"
+                "我已經同步讀取你左側選擇的科系、年級與修課進度。你可以直接問我：\n"
+                "- 我距離畢業還差哪些學分或門檻？\n"
+                "- 下學期推薦優先選哪些課？\n"
+                "- 各個專業領域的特色與未來職涯方向是什麼？"
+            ),
         }
     ]
 
-    if current_grade > 1:
+if "pending_prompt" not in st.session_state:
+    st.session_state["pending_prompt"] = None
 
-        merged_df.loc[
-            (
-                merged_df["狀態"] == "未修"
-            )
-            &
-            (
-                merged_df["最早修習年級"]
-                < current_grade
-            ),
-            "規劃年級"
-        ] = current_grade
 
-        merged_df.loc[
-            (
-                merged_df["狀態"] == "未修"
-            )
-            &
-            (
-                merged_df["最早修習年級"]
-                < current_grade
-            ),
-            "是否補修"
-        ] = True
+# =========================
+# 主版面：左側分析系統 + 右側 AI 聊天介面
+# =========================
 
-    if direction is not None:
-        #原本修課規則
-        study_plan = generate_study_plan(
-            merged_df,
-            current_grade,
-            direction
+left_col, right_col = st.columns([1.45, 1], gap="large")
+
+with left_col:
+    st.title("🎓 AI Learning & Career Navigation Platform")
+    st.caption("中央大學智慧修課規劃與畢業分析系統")
+
+    # 使用者輸入區
+    in_col1, in_col2, in_col3 = st.columns(3)
+
+    with in_col1:
+        department = st.selectbox(
+            "請選擇科系",
+            list(DEPARTMENT_CONFIG.keys()),
         )
 
-        grade_name = {
-            1: "大一",
-            2: "大二",
-            3: "大三",
-            4: "大四"
-        }
-        
-        for grade in sorted(study_plan["規劃年級"].unique()):
+    with in_col2:
+        grade = st.selectbox(
+            "請選擇目前年級",
+            list(GRADE_MAPPING.keys()),
+        )
 
-            st.subheader(
-                grade_name[int(grade)]
-            )
+    with in_col3:
+        direction_status = st.selectbox(
+            "是否已決定未來方向",
+            ["已有方向", "尚未決定"],
+        )
 
-            grade_df = study_plan[
-                study_plan["規劃年級"]
-                == grade
-            ]
+    dept_cfg = DEPARTMENT_CONFIG[department]
+    direction = None
 
-            for semester in ["上", "下"]:
-
-                semester_df = grade_df[
-                    grade_df["學期"]
-                    == semester
-                ]
-
-                if len(semester_df) == 0:
-                    continue
-
-                st.write(
-                    f"### {semester}學期"
-                )
-
-                for _, row in semester_df.iterrows():
-
-                    if row["是否補修"]:
-                        st.write(f"• {row['課程名稱']} 【補修】")
-                    else:
-                        st.write(f"• {row['課程名稱']}")
-
-            st.divider()
+    if direction_status == "已有方向":
+        direction = st.selectbox(
+            "請選擇方向",
+            dept_cfg["directions"],
+        )
+        st.write(f"目前方向：**{direction}**")
     else:
-        intro_df = pd.DataFrame(
-            intro_data
+        st.info("將於分析結果中顯示各領域課程供參考。")
+
+    excel_file = dept_cfg["file"]
+    current_grade = GRADE_MAPPING[grade]
+
+    # 載入資料（供左側分析與右側 AI 對話共用）
+    try:
+        merged_df, requirement_df = load_department_bundle(excel_file)
+        requirement = requirement_df.iloc[0]
+        dashboard_data, total_completion_rate, total_remaining = compute_graduation_summary(
+            merged_df, requirement
         )
-        
-        st.subheader(
-            "方向介紹"
-        )
-        
+        data_loaded = True
+    except Exception as exc:
+        data_loaded = False
+        st.error(f"讀取科系資料失敗：{exc}")
+
+    analyze_button = st.button("開始分析", type="primary")
+    if analyze_button:
+        st.session_state["show_analysis"] = True
+
+    if data_loaded and st.session_state["show_analysis"]:
+        st.divider()
+        st.header("📊 畢業進度分析")
+
+        m_col1, m_col2, m_col3 = st.columns(3)
+        with m_col1:
+            st.metric("整體完成率", f"{total_completion_rate:.1f}%")
+        with m_col2:
+            st.metric("距離畢業還差", f"{total_remaining} 學分")
+        with m_col3:
+            total_grad_credits = requirement.get("畢業總學分", "-")
+            st.metric("系所畢業總學分", f"{total_grad_credits} 學分")
+
+        st.subheader("畢業進度總覽")
+        dashboard_df = pd.DataFrame(dashboard_data).reset_index(drop=True)
         st.dataframe(
-            intro_df,
+            dashboard_df,
             use_container_width=True,
-            hide_index=True
+            hide_index=True,
         )
-        
-        #共同課程
 
-        grade_name = {
-            1: "大一",
-            2: "大二",
-            3: "大三",
-            4: "大四"
-        }
+        # 額外畢業門檻資訊
+        extra_cols = [
+            ("通識學分", "通識學分"),
+            ("體育(必修不計分)", "體育"),
+            ("英語畢業門檻", "英語門檻"),
+            ("其他規定", "其他規定"),
+        ]
+        extra_parts = [
+            f"**{label}**：{requirement[col]}"
+            for col, label in extra_cols
+            if col in requirement.index and pd.notna(requirement[col])
+        ]
+        if extra_parts:
+            st.caption("｜".join(extra_parts))
 
-        for target_grade in [1, 2, 3, 4]:
-            grade_courses = merged_df[
-                (merged_df["狀態"] == "未修")
-                &
-                (merged_df["規劃年級"] == target_grade)
-            ]
+        # 修課規劃
+        st.divider()
+        st.header("🗓️ 修課規劃")
 
-            for semester in ["上", "下"]:
+        if direction is not None:
+            study_plan = generate_study_plan(
+                merged_df,
+                current_grade,
+                direction,
+                department=department,
+            )
 
-                semester_courses = grade_courses[
-                    grade_courses["學期"] == semester
-                ]
+            if study_plan.empty:
+                st.success("此方向於目前年級之後的必修與推薦課程皆已完成或修課中！")
+            else:
+                for grade_key in sorted(study_plan["_年級排序"].unique()):
+                    grade_label = GRADE_LABELS.get(grade_key, f"大{grade_key}")
+                    st.subheader(grade_label)
 
-                if len(semester_courses) == 0:
-                    continue
+                    grade_df = study_plan[study_plan["_年級排序"] == grade_key]
 
-                st.subheader(
-                    f"{grade_name[target_grade]}{semester}"
-                )
-                    
-
-                core_courses = semester_courses[
-                    semester_courses["領域"].isin(
-                        ["共同必修", "系定必修"]
-                    )
-                ]
-
-                if target_grade == 1:
-
-                    for _, row in core_courses.iterrows():
-
-                        if row["是否補修"]:
-                            st.write(f"• {row['課程名稱']} 【補修】")
-                        else:
-                            st.write(f"• {row['課程名稱']}")
+                    sem_col1, sem_col2 = st.columns(2)
+                    for sem_col, semester in [(sem_col1, "上"), (sem_col2, "下")]:
+                        semester_df = grade_df[grade_df["學期"] == semester]
+                        with sem_col:
+                            if len(semester_df) == 0:
+                                continue
+                            st.markdown(f"#### {semester}學期")
+                            for _, row in semester_df.iterrows():
+                                credit_val = int(row["學分"])
+                                tag = row["課程類別"]
+                                st.write(f"• {row['課程名稱']}（{credit_val}學分・{tag}）")
 
                     st.divider()
+        else:
+            intro_df = pd.DataFrame(dept_cfg["intro_data"])
+            st.subheader("方向介紹")
+            st.dataframe(
+                intro_df,
+                use_container_width=True,
+                hide_index=True,
+            )
 
-                    continue
-                
-                #領域課程
+            st.subheader(f"{grade}及之後各領域未修課程")
+            all_directions = dept_cfg["directions"]
+            cols_per_row = min(len(all_directions), 2)
 
-                for _, row in core_courses.iterrows():
+            for i in range(0, len(all_directions), cols_per_row):
+                row_dirs = all_directions[i : i + cols_per_row]
+                dir_cols = st.columns(len(row_dirs))
+                for col_widget, field in zip(dir_cols, row_dirs):
+                    with col_widget:
+                        field_courses = merged_df[
+                            match_direction_series(merged_df["領域"], field, department)
+                            & (merged_df["狀態"] == "未修")
+                            & (merged_df["年級排序"] >= current_grade)
+                        ].sort_values(by=["年級排序", "學期", "課程名稱"])
 
-                    if row["是否補修"]:
-                        st.write(f"• {row['課程名稱']} 【補修】")
-                    else:
-                        st.write(f"• {row['課程名稱']}")
-
-                all_directions = direction_mapping[
-                    department
-                ]
-                
-                cols = st.columns(
-                    len(all_directions)
-                )
-                for col, direction_name in zip(cols, all_directions):
-
-                    with col:
-
-                        field_courses = semester_courses[
-                            semester_courses["領域"]
-                            == direction_name
-                        ]
-
-                        with st.expander(
-                            f"{direction_name} ({len(field_courses)}門)"
-                        ):
-
-                            for _, row in field_courses.iterrows():
-
-                                if row["是否補修"]:
-
+                        with st.expander(f"{field} ({len(field_courses)}門)", expanded=False):
+                            if field_courses.empty:
+                                st.write("目前無符合條件的未修課程。")
+                            else:
+                                for _, row in field_courses.iterrows():
+                                    g_label = GRADE_LABELS.get(
+                                        row["年級排序"], str(row["最早修習年級"])
+                                    )
                                     st.write(
-                                        f"• {row['課程名稱']} 【補修】"
+                                        f"• [{g_label}{row['學期']}] {row['課程名稱']}（{int(row['學分'])}學分）"
                                     )
 
-                                else:
 
-                                    st.write(
-                                        f"• {row['課程名稱']}"
-                                    )
+# =========================
+# 右側：AI 聊天介面
+# =========================
+
+with right_col:
+    api_key = load_api_key()
+
+    head_col1, head_col2 = st.columns([3, 1], vertical_alignment="center")
+    with head_col1:
+        st.subheader("🤖 AI 修課顧問")
+    with head_col2:
+        if st.button("清除對話", use_container_width=True):
+            st.session_state["chat_messages"] = [
+                {
+                    "role": "assistant",
+                    "content": "對話已清除！請問有什麼修課規劃或職涯方向的問題想討論呢？",
+                }
+            ]
+            st.rerun()
+
+    if api_key:
+        st.markdown(
+            '<span class="ai-header-badge">● Gemini API 已連線（使用 API key.txt）</span>',
+            unsafe_allow_html=True,
+        )
+    else:
+        st.markdown(
+            '<span class="ai-header-badge-warn">● 找不到 API Key，請確認 API key.txt</span>',
+            unsafe_allow_html=True,
+        )
+
+    with st.expander("⚙️ AI 模型設定", expanded=False):
+        selected_model = st.selectbox(
+            "選擇 Gemini 模型（忙碌時會自動切換備援模型）",
+            AVAILABLE_MODELS,
+            index=0,
+        )
+
+    # 快捷提問按鈕
+    q_col1, q_col2, q_col3 = st.columns(3)
+    with q_col1:
+        if st.button("📊 畢業還差什麼", use_container_width=True):
+            st.session_state["pending_prompt"] = "請根據我目前的資料，幫我整理我離畢業還差哪些學分與門檻？"
+    with q_col2:
+        if st.button("📅 推薦選課", use_container_width=True):
+            st.session_state["pending_prompt"] = "根據我目前的年級與方向，請推薦我接下來最優先修的 5 門課並說明原因。"
+    with q_col3:
+        if st.button("🧭 職涯建議", use_container_width=True):
+            st.session_state["pending_prompt"] = "以我目前科系與方向來看，未來適合哪些職涯發展？建議搭配哪些技能或課程？"
+
+    # 對話訊息區（固定高度可捲動）
+    chat_box = st.container(height=520, border=True)
+    with chat_box:
+        for msg in st.session_state["chat_messages"]:
+            with st.chat_message(msg["role"]):
+                st.markdown(msg["content"])
+
+    # 聊天輸入框（位於右側欄位底部）
+    typed_prompt = st.chat_input(
+        "輸入問題，例如：我還差幾學分才能畢業？",
+        disabled=not bool(api_key),
+    )
+
+    user_prompt = typed_prompt or st.session_state.pop("pending_prompt", None)
+
+    if user_prompt:
+        if not api_key:
+            st.error("無法讀取 API Key，請確認資料夾內的 `API key.txt` 是否存在且有內容。")
+        else:
+            st.session_state["chat_messages"].append(
+                {"role": "user", "content": user_prompt}
+            )
+            with chat_box:
+                with st.chat_message("user"):
+                    st.markdown(user_prompt)
+
+                with st.chat_message("assistant"):
+                    with st.spinner("AI 思考中..."):
+                        try:
+                            if data_loaded:
+                                system_prompt = build_student_context(
+                                    department=department,
+                                    grade=grade,
+                                    direction_status=direction_status,
+                                    direction=direction,
+                                    requirement=requirement,
+                                    dashboard_data=dashboard_data,
+                                    merged_df=merged_df,
+                                    current_grade=current_grade,
+                                )
+                            else:
+                                system_prompt = (
+                                    "你是中央大學智慧修課規劃系統的 AI 顧問，請以繁體中文簡潔親切地回答問題。"
+                                )
+
+                            reply_text, used_model = ask_gemini(
+                                api_key=api_key,
+                                preferred_model=selected_model,
+                                system_instruction=system_prompt,
+                                chat_history=st.session_state["chat_messages"],
+                            )
+                            if used_model != selected_model:
+                                reply_text += f"\n\n*(註：原模型忙碌，已自動切換至 `{used_model}` 回覆)*"
+
+                            st.markdown(reply_text)
+                            st.session_state["chat_messages"].append(
+                                {"role": "assistant", "content": reply_text}
+                            )
+                        except Exception as exc:
+                            err_reply = f"抱歉，呼叫 Gemini API 時發生錯誤：{exc}"
+                            st.error(err_reply)
+                            st.session_state["chat_messages"].append(
+                                {"role": "assistant", "content": err_reply}
+                            )
