@@ -539,7 +539,7 @@ with left_col:
                 hide_index=True,
             )
 
-            st.caption(f"以下依年級、學期列出{grade}及之後各領域的未修課程")
+            st.caption(f"以下依年級與學期列出四年必修課，以及{grade}起各領域的未修選修課。")
             all_directions = dept_cfg["directions"]
 
             in_any_direction = pd.Series(False, index=merged_df.index)
@@ -548,16 +548,18 @@ with left_col:
                     merged_df["領域"], field, department
                 )
 
-            future_courses = merged_df[
+            is_required = merged_df["課程類別"].isin(["共同必修", "系定必修"])
+            future_electives = (
                 (merged_df["狀態"] == "未修")
                 & (merged_df["年級排序"] >= current_grade)
                 & in_any_direction
-            ]
+            )
+            overview_courses = merged_df[is_required | future_electives]
 
             # 與「已有方向」相同的標題格式：大一 → 上學期／下學期
-            for grade_key in sorted(future_courses["年級排序"].unique()):
+            for grade_key in sorted(overview_courses["年級排序"].unique()):
                 grade_label = GRADE_LABELS.get(grade_key, f"大{grade_key}")
-                grade_df = future_courses[future_courses["年級排序"] == grade_key]
+                grade_df = overview_courses[overview_courses["年級排序"] == grade_key]
 
                 st.subheader(grade_label)
 
@@ -569,9 +571,14 @@ with left_col:
                             continue
                         st.markdown(f"#### {semester}學期")
 
+                        required_mask = semester_df["課程類別"].isin(["共同必修", "系定必修"])
+                        for _, row in semester_df.loc[required_mask].iterrows():
+                            st.write(f"• {row['課程名稱']}（{row['學分']:g}學分）")
+
+                        electives = semester_df.loc[~required_mask]
                         for field in all_directions:
-                            field_courses = semester_df[
-                                match_direction_series(semester_df["領域"], field, department)
+                            field_courses = electives[
+                                match_direction_series(electives["領域"], field, department)
                             ].sort_values(by=["課程名稱"])
 
                             if field_courses.empty:
