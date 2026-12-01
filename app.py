@@ -447,32 +447,51 @@ with left_col:
                 hide_index=True,
             )
 
-            st.subheader(f"{grade}及之後各領域未修課程")
+            st.caption(f"以下依年級、學期列出{grade}及之後各領域的未修課程")
             all_directions = dept_cfg["directions"]
-            cols_per_row = min(len(all_directions), 2)
 
-            for i in range(0, len(all_directions), cols_per_row):
-                row_dirs = all_directions[i : i + cols_per_row]
-                dir_cols = st.columns(len(row_dirs))
-                for col_widget, field in zip(dir_cols, row_dirs):
-                    with col_widget:
-                        field_courses = merged_df[
-                            match_direction_series(merged_df["領域"], field, department)
-                            & (merged_df["狀態"] == "未修")
-                            & (merged_df["年級排序"] >= current_grade)
-                        ].sort_values(by=["年級排序", "學期", "課程名稱"])
+            in_any_direction = pd.Series(False, index=merged_df.index)
+            for field in all_directions:
+                in_any_direction |= match_direction_series(
+                    merged_df["領域"], field, department
+                )
 
-                        with st.expander(f"{field} ({len(field_courses)}門)", expanded=False):
+            future_courses = merged_df[
+                (merged_df["狀態"] == "未修")
+                & (merged_df["年級排序"] >= current_grade)
+                & in_any_direction
+            ]
+
+            # 與「已有方向」相同的標題格式：大一 → 上學期／下學期
+            for grade_key in sorted(future_courses["年級排序"].unique()):
+                grade_label = GRADE_LABELS.get(grade_key, f"大{grade_key}")
+                grade_df = future_courses[future_courses["年級排序"] == grade_key]
+
+                st.subheader(grade_label)
+
+                sem_col1, sem_col2 = st.columns(2)
+                for sem_col, semester in [(sem_col1, "上"), (sem_col2, "下")]:
+                    semester_df = grade_df[grade_df["學期"] == semester]
+                    with sem_col:
+                        if len(semester_df) == 0:
+                            continue
+                        st.markdown(f"#### {semester}學期")
+
+                        for field in all_directions:
+                            field_courses = semester_df[
+                                match_direction_series(semester_df["領域"], field, department)
+                            ].sort_values(by=["課程名稱"])
+
                             if field_courses.empty:
-                                st.write("目前無符合條件的未修課程。")
-                            else:
+                                continue
+
+                            with st.expander(f"{field} ({len(field_courses)}門)", expanded=False):
                                 for _, row in field_courses.iterrows():
-                                    g_label = GRADE_LABELS.get(
-                                        row["年級排序"], str(row["最早修習年級"])
-                                    )
                                     st.write(
-                                        f"• [{g_label}{row['學期']}] {row['課程名稱']}（{int(row['學分'])}學分）"
+                                        f"• {row['課程名稱']}（{int(row['學分'])}學分）"
                                     )
+
+                st.divider()
 
 
 # =========================
