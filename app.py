@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 
+import altair as alt
 import pandas as pd
 import streamlit as st
 from google import genai
@@ -159,6 +160,56 @@ def compute_graduation_summary(merged_df: pd.DataFrame, requirement: pd.Series):
     )
 
     return dashboard_data, total_completion_rate, total_remaining
+
+
+# =========================
+# 圓圈百分比圖（甜甜圈圖）
+# =========================
+
+def donut_chart(passed, studying, required, size=220, percent=None):
+    passed = min(passed, required)
+    studying = min(studying, max(required - passed, 0))
+    remaining = max(required - passed - studying, 0)
+
+    # 中間百分比：未指定時以「已通過＋修課中」計算
+    if percent is None:
+        percent = (passed + studying) / required * 100 if required else 0
+
+    chart_df = pd.DataFrame(
+        {
+            "狀態": ["已通過", "修課中", "未完成"],
+            "學分": [passed, studying, remaining],
+            "順序": [1, 2, 3],
+        }
+    )
+
+    ring = alt.Chart(chart_df).mark_arc(
+        innerRadius=size * 0.29,
+        outerRadius=size * 0.41,
+    ).encode(
+        theta=alt.Theta("學分:Q", stack=True),
+        order=alt.Order("順序:Q"),
+        color=alt.Color(
+            "狀態:N",
+            scale=alt.Scale(
+                domain=["已通過", "修課中", "未完成"],
+                range=["#2E7D32", "#F9A825", "#E0E0E0"],
+            ),
+            legend=None,
+        ),
+        tooltip=["狀態", "學分"],
+    )
+
+    center_text = alt.Chart(
+        pd.DataFrame({"文字": [f"{percent:.0f}%"]})
+    ).mark_text(
+        fontSize=size * 0.14,
+        fontWeight="bold",
+    ).encode(
+        text="文字:N"
+    )
+
+    return (ring + center_text).properties(width=size, height=size)
 
 
 def build_student_context(
@@ -372,14 +423,55 @@ with left_col:
         st.divider()
         st.header("📊 畢業進度分析")
 
-        m_col1, m_col2, m_col3 = st.columns(3)
-        with m_col1:
-            st.metric("整體完成率", f"{total_completion_rate:.1f}%")
-        with m_col2:
+        # 各類別學分（不含總計列），超過畢業要求的部分不計入圓圈圖
+        category_rows = [row for row in dashboard_data if row["類別"] != "總計"]
+        donut_total_required = 0
+        donut_total_passed = 0
+        donut_total_studying = 0
+        for row in category_rows:
+            req = row["畢業要求"]
+            eff_passed = min(row["已通過"], req)
+            eff_studying = min(row["修課中"], max(req - eff_passed, 0))
+            donut_total_required += req
+            donut_total_passed += eff_passed
+            donut_total_studying += eff_studying
+
+        # 整體完成度圓圈圖
+        d_col1, d_col2 = st.columns([1, 1])
+        with d_col1:
+            st.markdown("**整體畢業完成度**")
+            st.altair_chart(
+                donut_chart(
+                    donut_total_passed,
+                    donut_total_studying,
+                    donut_total_required,
+                    size=240,
+                    percent=total_completion_rate,
+                )
+            )
+        with d_col2:
             st.metric("距離畢業還差", f"{total_remaining} 學分")
-        with m_col3:
+            st.metric("修課中學分", f"{donut_total_studying} 學分")
             total_grad_credits = requirement.get("畢業總學分", "-")
             st.metric("系所畢業總學分", f"{total_grad_credits} 學分")
+            st.caption("🟩 已通過　🟨 修課中　⬜ 未完成")
+
+        # 各類別完成度圓圈圖
+        st.subheader("各類別完成度")
+        category_cols = st.columns(len(category_rows))
+        for col_widget, row in zip(category_cols, category_rows):
+            with col_widget:
+                st.markdown(f"**{row['類別']}**")
+                st.altair_chart(
+                    donut_chart(
+                        row["已通過"],
+                        row["修課中"],
+                        row["畢業要求"],
+                        size=160,
+                    )
+                )
+                done = min(row["已通過"] + row["修課中"], row["畢業要求"])
+                st.caption(f"{done} / {row['畢業要求']} 學分")
 
         st.subheader("畢業進度總覽")
         dashboard_df = pd.DataFrame(dashboard_data).reset_index(drop=True)
