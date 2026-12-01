@@ -335,12 +335,13 @@ def prepare_data(excel_file):
         courses_df,
         student_df,
         on="課程代號",
-        how="inner",
+        how="left",
     )
 
     merged_df["學分"] = pd.to_numeric(merged_df["學分"], errors="coerce").fillna(0)
     merged_df["狀態"] = (
         merged_df["狀態"]
+        .fillna("未登錄")
         .astype(str)
         .str.strip()
         .map(lambda s: STATUS_NORMALIZATION.get(s, s))
