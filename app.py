@@ -312,10 +312,6 @@ if analyze_button:
         
         for grade in sorted(study_plan["規劃年級"].unique()):
 
-            st.subheader(
-                grade_name[int(grade)]
-            )
-
             grade_df = study_plan[
                 study_plan["規劃年級"]
                 == grade
@@ -331,8 +327,8 @@ if analyze_button:
                 if len(semester_df) == 0:
                     continue
 
-                st.write(
-                    f"### {semester}學期"
+                st.subheader(
+                    f"{grade_name[int(grade)]}{semester}學期"
                 )
 
                 for _, row in semester_df.iterrows():
@@ -384,7 +380,7 @@ if analyze_button:
                     continue
 
                 st.subheader(
-                    f"{grade_name[target_grade]}{semester}"
+                    f"{grade_name[target_grade]}{semester}學期"
                 )
                     
 
